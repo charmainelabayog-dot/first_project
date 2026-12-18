@@ -230,8 +230,13 @@ class DB:
                 self._release_table(f, delete_obsolete)
 
     def _release_table(self, f: FileMeta, delete: bool) -> None:
+        """Close a table no version references any more and, if ``delete``,
+        remove its file. A table the current version still lists is never
+        removed: that happens only when the current version itself is
+        released, at close, and its tables are live data."""
         f.reader.close()
-        if not delete or self._closing:
+        current = self._current
+        if not delete or (current is not None and f.num in current.file_nums):
             return
         try:
             os.remove(self._file(table_file_name(f.num)))

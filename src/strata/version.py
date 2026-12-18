@@ -57,11 +57,12 @@ def max_bytes_for_level(opts: Options, level: int) -> float:
 
 
 class Version:
-    __slots__ = ("_largest", "levels", "refs", "score", "score_level", "scores")
+    __slots__ = ("_largest", "file_nums", "levels", "refs", "score", "score_level", "scores")
 
     def __init__(self, levels: list[list[FileMeta]], opts: Options) -> None:
         self.levels = levels
         self.refs = 0
+        self.file_nums = frozenset(f.num for files in levels for f in files)
         self._largest = [[f.largest for f in files] for files in levels]
         self.scores = [0.0] * NUM_LEVELS
         self.scores[0] = len(levels[0]) / opts.l0_compaction_trigger

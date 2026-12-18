@@ -19,6 +19,7 @@ import random
 import pytest
 
 import strata
+from helpers import assert_tables_match_manifest
 
 SEEDS = (
     [int(os.environ["STRATA_SEED"])]
@@ -118,6 +119,7 @@ def test_random_operations_match_model(seed: int, db_path: str, tiny: strata.Opt
                 snapshots.clear()
                 tally(db)
                 db.close()
+                assert_tables_match_manifest(db_path)
                 db = strata.open(db_path, tiny)
         # Final full verification, before and after a reopen.
         assert list(db.scan()) == sorted(model.items())
@@ -126,6 +128,7 @@ def test_random_operations_match_model(seed: int, db_path: str, tiny: strata.Opt
         for snap, _ in snapshots:
             snap.close()
         db.close()
+        assert_tables_match_manifest(db_path)
         db = strata.open(db_path, tiny)
         assert list(db.scan()) == sorted(model.items())
         assert all(db.get(k) == v for k, v in model.items())

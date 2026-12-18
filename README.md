@@ -182,7 +182,7 @@ make check     # ruff, ruff format --check, mypy --strict, pytest
 make stress    # randomized model test over 200 seeds
 ```
 
-The suite (110 tests, about 10 s) includes:
+The suite (111 tests, about 10 s) includes:
 
 - **Model-based randomized testing** ([`tests/test_model.py`](tests/test_model.py)).
   Thousands of random puts, deletes, batches, gets, range scans, snapshot

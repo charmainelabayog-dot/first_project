@@ -13,7 +13,9 @@ import shutil
 import pytest
 
 import strata
+from helpers import assert_tables_match_manifest
 from strata.errors import CorruptionError
+from strata.manifest import read_manifest
 from strata.wal import WalWriter
 
 
@@ -115,8 +117,10 @@ def test_missing_table_is_reported(db_path: str, tiny: strata.Options) -> None:
         for i in range(200):
             db.put(b"%04d" % i, b"v" * 30)
         db.flush()
-    table = next(pathlib.Path(db_path).glob("*.sst"))
-    table.unlink()
+    manifest = read_manifest(db_path)
+    assert manifest is not None
+    live = next(t for level in manifest.levels for t in level)
+    (pathlib.Path(db_path) / f"{live.num:06d}.sst").unlink()
     with pytest.raises(FileNotFoundError):
         strata.open(db_path, tiny)
 
@@ -139,3 +143,17 @@ def test_failed_open_releases_the_lock(db_path: str) -> None:
     os.remove(os.path.join(db_path, "MANIFEST"))
     with strata.open(db_path) as db:  # the lock was released
         db.put(b"k", b"v")
+
+
+def test_close_during_compaction_leaves_no_obsolete_tables(
+    tmp_path: pathlib.Path, tiny: strata.Options
+) -> None:
+    # Closing right after a flush usually lands while a compaction is still
+    # running; the tables that compaction replaces must still be deleted.
+    for trial in range(15):
+        path = str(tmp_path / f"db{trial}")
+        with strata.open(path, tiny) as db:
+            for i in range(300):
+                db.put(b"%04d" % i, b"v" * 30)
+            db.flush()
+        assert_tables_match_manifest(path)

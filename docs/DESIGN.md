@@ -191,8 +191,12 @@ versions, so manifest writes never race.
 **Versions and file lifetime.** A `Version` is an immutable list of tables
 per level, with a reference count. Readers pin the current version, and every
 table counts the versions that list it. When a version's count reaches zero,
-its tables are unpinned. A table that reaches zero is closed and deleted
-(unless the database is closing; then it is only closed).
+its tables are unpinned. A table that reaches zero is closed and deleted,
+unless the current version still lists it. That happens only when the current
+version itself is released at close, and its tables are live data. Tables
+replaced by a compaction that finishes while the database is closing are
+still deleted, so a closed database directory holds exactly the tables its
+manifest lists.
 
 **Releases from finalizers.** `ScanIterator` and `Snapshot` release
 themselves in `__del__`, which CPython may run at any allocation, including
