@@ -89,6 +89,17 @@ class _Immutable:
 
 
 @dataclass
+class _ManualCompaction:
+    """Progress of a :meth:`DB.compact` request, advanced by the background
+    thread one level at a time."""
+
+    next_level: int = 0
+    target: int | None = None  # deepest level to compact into, fixed at the first step
+    done: bool = False
+    error: BaseException | None = None
+
+
+@dataclass
 class _Stats:
     user_bytes: int = 0
     wal_bytes: int = 0
@@ -146,6 +157,7 @@ class DB:
         self._snapshot_ids = itertools.count(1)
         self._bg_error: BaseException | None = None
         self._bg_active = False
+        self._manual: _ManualCompaction | None = None
         self._closing = False
         self._closed = False
         self._stats = _Stats()
@@ -534,10 +546,34 @@ class DB:
         with self._mu:
             while True:
                 self._check_writable_locked()
-                assert self._current is not None
-                if not (self._imm or self._bg_active or self._current.score >= 1):
+                if not (self._bg_active or self._work_due_locked()):
                     return
                 self._cond.wait()
+
+    def compact(self) -> None:
+        """Merge everything written so far down into the deepest level that
+        holds data, discarding overwritten values and deletions that no open
+        snapshot can still see.
+
+        Background compaction only runs when a level outgrows its budget, so
+        after bulk deletes the deleted data can linger on disk; this reclaims
+        it. Blocks until done. It runs one level at a time on the background
+        thread, so flushes are not delayed by it, but it rewrites data and can
+        take a while on a large database.
+        """
+        self.flush()
+        job = _ManualCompaction()
+        with self._mu:
+            while self._manual is not None:  # one manual compaction at a time
+                self._check_writable_locked()
+                self._cond.wait()
+            self._manual = job
+            self._cond.notify_all()
+            while not job.done:
+                self._check_writable_locked()
+                self._cond.wait()
+        if job.error is not None:
+            raise BackgroundError(f"manual compaction failed: {job.error!r}") from job.error
 
     # ----------------------------------------------------------- background
 
@@ -553,6 +589,8 @@ class DB:
                 try:
                     if self._imm:
                         self._flush_oldest_locked()
+                    elif self._manual is not None:
+                        self._manual_compaction_step_locked()
                     else:
                         self._compact_locked()
                 except Exception as e:
@@ -565,7 +603,7 @@ class DB:
 
     def _work_due_locked(self) -> bool:
         assert self._current is not None
-        return bool(self._imm) or self._current.score >= 1
+        return bool(self._imm) or self._manual is not None or self._current.score >= 1
 
     def _flush_oldest_locked(self) -> None:
         imm = self._imm[0]
@@ -604,15 +642,64 @@ class DB:
     def _compact_locked(self) -> None:
         assert self._current is not None
         c = pick_compaction(self._current, self._compact_pointers)
-        if c is None:
-            return
+        if c is not None:
+            self._execute_compaction_locked(c, allow_trivial_move=True)
+
+    def _manual_compaction_step_locked(self) -> None:
+        """Run one step of :meth:`compact`.
+
+        With ``target`` the deepest level holding data when the compaction
+        began, each step merges every table of one level ``l < target`` into
+        level ``l + 1``, top down. The last step merges level ``target - 1``
+        together with *every* table of ``target``, not just the overlapping
+        ones, so the bottom level is rewritten even when nothing lies above
+        it: that is what discards versions left behind there earlier, e.g.
+        while a snapshot was open. Tables flushed meanwhile are left to
+        automatic compaction.
+        """
+        job = self._manual
+        assert job is not None and self._current is not None
+        try:
+            v = self._current
+            if job.target is None:
+                deepest = max((lvl for lvl in range(NUM_LEVELS) if v.levels[lvl]), default=0)
+                job.target = max(deepest, 1)
+            last = job.target - 1
+            level = job.next_level
+            while level < last and not v.levels[level]:
+                level += 1
+            inputs = list(v.levels[level])
+            if level == last:
+                overlapping = list(v.levels[job.target])
+            else:
+                lo = min(f.smallest for f in inputs)
+                hi = max(f.largest for f in inputs)
+                overlapping = v.overlapping(level + 1, lo, hi)
+            if inputs or overlapping:
+                # Never a trivial move: moving a table down unchanged would
+                # carry its tombstones and shadowed versions along.
+                c = Compaction(level, v, inputs, overlapping)
+                self._execute_compaction_locked(c, allow_trivial_move=False)
+            if level == last:
+                job.done = True
+                self._manual = None
+            else:
+                job.next_level = level + 1
+        except BaseException as e:
+            job.error = e
+            job.done = True
+            self._manual = None
+            raise
+
+    def _execute_compaction_locked(self, c: Compaction, allow_trivial_move: bool) -> None:
         c.version.refs += 1
         try:
             edit = VersionEdit()
             for f in c.inputs:
                 edit.delete_file(c.level, f)
-            edit.compact_pointer = (c.level, max(f.largest_pos for f in c.inputs))
-            if c.is_trivial_move():
+            if c.inputs:
+                edit.compact_pointer = (c.level, max(f.largest_pos for f in c.inputs))
+            if allow_trivial_move and c.is_trivial_move():
                 edit.add_file(c.output_level, c.inputs[0])
                 self._log_and_apply_locked(edit, self._log_num)
                 self._stats.trivial_moves += 1

@@ -71,6 +71,7 @@ with db.scan(b"a", b"m") as it:  # [start, end)
 
 db.flush()                       # force the memtable to disk
 db.wait_for_compactions()        # let background work catch up
+db.compact()                     # reclaim space, e.g. after bulk deletes
 print(db.metrics())              # per-level table, write amp, cache hits...
 db.close()
 ```
@@ -181,7 +182,7 @@ make check     # ruff, ruff format --check, mypy --strict, pytest
 make stress    # randomized model test over 200 seeds
 ```
 
-The suite (107 tests, about 10 s) includes:
+The suite (110 tests, about 10 s) includes:
 
 - **Model-based randomized testing** ([`tests/test_model.py`](tests/test_model.py)).
   Thousands of random puts, deletes, batches, gets, range scans, snapshot

@@ -35,10 +35,14 @@ def test_batches_are_never_observed_half_applied(db: strata.DB) -> None:
     stop = threading.Event()
 
     def writer() -> None:
+        # Keep writing until the readers have overlapped with plenty of
+        # writes, however the threads happen to be scheduled.
         try:
-            for i in range(1500):
+            i = 0
+            while i < 1500 or (reads < 200 and i < 200_000):
                 v = b"%06d" % i + b"." * 40
                 db.write(strata.WriteBatch().put(b"x", v).put(b"y", v).put(b"pad%d" % i, v))
+                i += 1
         finally:
             stop.set()
 
@@ -60,7 +64,7 @@ def test_batches_are_never_observed_half_applied(db: strata.DB) -> None:
 
     errors = run_threads([writer, reader, reader])
     assert not errors, errors
-    assert reads > 100, "readers barely overlapped the writer"
+    assert reads >= 200, "readers barely overlapped the writer"
     assert db.metrics().compactions > 0
 
 

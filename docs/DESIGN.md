@@ -130,6 +130,18 @@ is none), compaction walks the merged inputs and drops an entry when:
 Rule 2 uses `BaseLevelChecker`, which takes advantage of the increasing key
 order to answer in amortized O(1) per key.
 
+**Manual compaction.** Automatic compaction only runs when a level outgrows
+its budget, so whether a deletion has met the value it hides depends on how
+flushes and compactions happened to interleave. After bulk deletes the dead
+data can stay on disk indefinitely. `DB.compact()` flushes the memtable, then
+merges levels top down into the deepest level `D` that holds data, one level
+per step on the background thread, so pending flushes still go first. The
+last step merges level `D-1` together with *every* table of `D`, not only the
+overlapping ones, so `D` is rewritten even when nothing lies above it. That
+step discards versions left there earlier, for example while a snapshot was
+open. A manual compaction never uses trivial moves, since moving a table down
+unchanged would carry its dead entries along.
+
 ## Recovery
 
 `DB(path)` does the following:

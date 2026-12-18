@@ -22,7 +22,13 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "pytest-cov", "ruff>=0.6", "mypy>=1.10"]
+dev = [
+    "pytest>=7",
+    "pytest-cov",
+    "pytest-github-actions-annotate-failures",
+    "ruff>=0.6",
+    "mypy>=1.10",
+]
 
 [project.urls]
 Repository = "https://github.com/charmainelabayog-dot/first_project"

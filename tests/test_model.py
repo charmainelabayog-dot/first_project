@@ -108,8 +108,10 @@ def test_random_operations_match_model(seed: int, db_path: str, tiny: strata.Opt
                         snapshots.remove((snap, frozen))
             elif r < 0.93:
                 db.flush()
-            elif r < 0.95:
+            elif r < 0.945:
                 db.wait_for_compactions()
+            elif r < 0.95:
+                db.compact()
             elif r < 0.96:
                 for snap, _ in snapshots:
                     snap.close()

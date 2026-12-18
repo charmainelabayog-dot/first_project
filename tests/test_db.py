@@ -111,18 +111,55 @@ def test_snapshot_pins_versions_until_closed(db: strata.DB) -> None:
     assert db.metrics().snapshots == 0
 
 
-def test_tombstones_are_eventually_dropped(db_path: str, tiny: strata.Options) -> None:
-    with strata.open(db_path, tiny) as db:
-        for i in range(2000):
-            db.put(b"key%05d" % i, b"x" * 50)
-        for i in range(2000):
-            db.delete(b"key%05d" % i)
-        db.flush()
-        db.wait_for_compactions()
-        assert list(db.scan()) == []
-        total_entries = sum(f.entries for f in db._current.files())  # type: ignore[union-attr]
-    # Without dropping, there would be 4000 entries left.
-    assert total_entries < 2000
+def table_entries(db: strata.DB) -> int:
+    return sum(f.entries for f in db._current.files())  # type: ignore[union-attr]
+
+
+def test_compact_discards_deleted_data(db: strata.DB) -> None:
+    for i in range(2000):
+        db.put(b"key%05d" % i, b"x" * 50)
+    for i in range(2000):
+        db.delete(b"key%05d" % i)
+    # Whether background compaction alone has merged each deletion with the
+    # value it hides depends on timing; compact() guarantees it.
+    db.compact()
+    assert list(db.scan()) == []
+    assert table_entries(db) == 0
+
+
+def test_compact_keeps_only_the_newest_versions(db: strata.DB) -> None:
+    for round_ in range(10):
+        for i in range(200):
+            db.put(b"key%03d" % i, b"round %d" % round_)
+    db.compact()
+    assert table_entries(db) == 200
+    assert dict(db.scan()) == {b"key%03d" % i: b"round 9" for i in range(200)}
+    db.compact()  # compacting a compacted database is a no-op
+    assert table_entries(db) == 200
+
+
+def test_compact_preserves_what_open_snapshots_see(db: strata.DB) -> None:
+    for i in range(500):
+        db.put(b"key%03d" % i, b"old")
+    with db.snapshot() as snap:
+        for i in range(500):
+            if i % 2:
+                db.delete(b"key%03d" % i)
+            else:
+                db.put(b"key%03d" % i, b"new")
+        db.compact()
+        assert list(snap.scan()) == [(b"key%03d" % i, b"old") for i in range(500)]
+    assert list(db.scan()) == [(b"key%03d" % i, b"new") for i in range(0, 500, 2)]
+    db.compact()  # with the snapshot gone, old versions and tombstones go too
+    assert table_entries(db) == 250
+
+
+def test_compact_on_empty_and_closed_databases(db_path: str) -> None:
+    db = strata.open(db_path)
+    db.compact()
+    db.close()
+    with pytest.raises(strata.ClosedError):
+        db.compact()
 
 
 def test_persistence_across_reopen(db_path: str, tiny: strata.Options) -> None:
